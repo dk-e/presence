@@ -1,7 +1,8 @@
 name: Release
 
 # Push a tag like v1.1.0 to build a universal Presence.app and attach it to a
-# GitHub release. Pull requests and main just run the tests.
+# GitHub release as a drag-to-install DMG (plus a zip for scripted installs).
+# Pull requests and main just run the tests.
 on:
   push:
     branches: [main]
@@ -30,12 +31,15 @@ jobs:
       - name: Build
         run: VERSION="${GITHUB_REF_NAME#v}" ./scripts/bundle.sh dist/Presence.app
 
+      - name: Disk image
+        run: ./scripts/dmg.sh dist/Presence.app
+
       # ditto keeps the bundle's extended attributes and signature intact,
       # which a plain zip does not.
-      - name: Package
+      - name: Zip
         run: ditto -c -k --keepParent dist/Presence.app dist/Presence.zip
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/Presence.zip --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/Presence-*.dmg dist/Presence.zip --generate-notes

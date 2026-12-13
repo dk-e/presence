@@ -9,6 +9,8 @@
 #   ./scripts/bundle.sh ~/Applications/Presence.app
 #   BUNDLE_ID=com.you.presence ./scripts/bundle.sh
 #   VERSION=1.2.0 ./scripts/bundle.sh dist/Presence.app
+#
+# For a distributable disk image, see scripts/dmg.sh.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -37,8 +39,10 @@ if pkill -f "$APP/Contents/MacOS/Presence" 2>/dev/null; then
 fi
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Presence"
+# Drawn by design/render.swift.
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -53,6 +57,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <string>${BUNDLE_ID}</string>
     <key>CFBundleExecutable</key>
     <string>Presence</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

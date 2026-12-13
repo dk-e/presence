@@ -1,3 +1,5 @@
+<img src="design/icon-preview.png" width="128" alt="Presence icon">
+
 # Presence
 
 A tiny macOS menubar app that tells your website when you're at your computer.
@@ -80,10 +82,21 @@ between comfortable and constantly watching the meter. Change it with
 
 ### 1. Install the app
 
-Download `Presence.zip` from the
-[latest release](https://github.com/dk-e/presence/releases/latest), unzip it,
-and move `Presence.app` to `/Applications`. Release builds are universal but
-not notarised, so the first time, right-click → **Open**.
+Download the `.dmg` from the
+[latest release](https://github.com/dk-e/presence/releases/latest), open it, and
+drag Presence into Applications.
+
+<img src="design/dmg-preview.png" width="480" alt="The Presence installer window">
+
+Release builds are universal (Apple silicon and Intel) but not notarised —
+that needs a paid Apple Developer ID. So the first launch is blocked: open
+**System Settings → Privacy & Security**, scroll down, and choose
+**Open Anyway**. (Right-click → Open no longer works for this since macOS 15.)
+Or clear the quarantine flag yourself:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Presence.app
+```
 
 Or build it yourself:
 
@@ -327,7 +340,22 @@ swift build
 PRESENCE_CONFIG=/tmp/test.json .build/debug/Presence
 ```
 
-Pushing a `v*` tag builds a universal app and attaches it to a GitHub release.
+The icon and the installer background are drawn in code by
+`design/render.swift`. Edit it, then regenerate `Resources/`:
+
+```bash
+swift design/render.swift
+```
+
+To build the installer locally (needs `python3`; `dmgbuild` is installed into
+a private venv under `.build/`):
+
+```bash
+./scripts/dmg.sh                  # → dist/Presence-<version>.dmg
+```
+
+Pushing a `v*` tag builds the app, the DMG and a zip, and attaches them to a
+GitHub release.
 
 ## Licence
 
