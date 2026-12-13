@@ -2,10 +2,12 @@
 
 A tiny macOS menubar app that tells your website when you're at your computer.
 
-It posts a heartbeat to an endpoint you control every couple of minutes. Your
-site reads that and renders something like:
+It posts a heartbeat to an endpoint you control. Your site reads that and
+renders something like:
 
 > I'm currently **online** in Ghostty.
+
+> I'm currently **away** — in a call.
 
 > I'm currently **offline**, last online 2 hours ago.
 
@@ -15,54 +17,75 @@ Think of it as a self-hosted Discord status, without needing Discord.
 
 ## How it works
 
-The app sits in your menubar and every 60 seconds POSTs a small JSON body to
-your endpoint:
+The app checks your local state every few seconds — free, nothing leaves the
+machine — and POSTs to your endpoint only when something worth saying happens:
 
 ```json
-{ "afk": false, "app": "Ghostty" }
+{ "afk": false, "app": "Ghostty", "ttl": 300 }
 ```
 
-- **`afk`** comes from `CGEventSource.secondsSinceLastEventType` — seconds since
-  the last real keypress or mouse movement. After 5 minutes you're idle. It
-  tracks physical input only, so a long build or a film still reads as away.
+- **`afk`** is true after 5 minutes without a keypress or mouse movement
+  (`CGEventSource`, physical input only, so a long build or a film still reads
+  as away) — or **immediately** when you lock the screen, the screensaver
+  starts, or the displays sleep.
 - **`app`** is the frontmost application's name, via `NSWorkspace`. This needs
   **no Accessibility permission** — that's only required for window _titles_.
-  It's suppressed while you're idle, since it'd just be whatever was open when
-  you walked off.
+  It's left out while you're away, and filtered by your [app rules](#privacy).
+- **`ttl`** is how many seconds the server should trust this beat. The app
+  sets it, because only the app knows when it'll next beat.
 
-Your server stores that with a timestamp. If the newest heartbeat is older than
-five minutes, you're offline.
+It beats:
 
-The app also sends explicit beats on **sleep**, **wake** and **quit**:
+- **on a change** — you sat down, walked off, locked the screen, joined a call —
+  so the site reacts in seconds;
+- **every 60 seconds** while active, to keep the TTL topped up, and every 3
+  minutes while away, since nothing about an idle Mac is changing;
+- **on failure**, after 5s, 10s, 20s… so a wake that beats Wi-Fi back costs
+  seconds, not a whole interval. When the network returns it retries at once.
+
+App switches don't trigger a beat — they'd multiply writes for little gain.
+The new app rides along with the next regular beat.
+
+The app also sends explicit offline beats on **sleep**, **quit**, **pause**
+and **logout**:
 
 ```json
 { "offline": true }
 ```
 
-That's what makes shutting your laptop show up on the site straight away
-instead of lingering for the length of the staleness window. The timeout is
-only there to catch what those can't — a crash, a dead network, a yanked cable.
+Sleep is the tricky one: macOS will happily suspend the machine before an
+async request leaves it. Presence registers with IOKit and holds sleep (for up
+to 5 seconds) until the offline beat is sent. The TTL is only there to catch
+what explicit beats can't — a crash, a dead network, a yanked cable.
 
 ### Why the heartbeat is slow
 
-60 seconds is deliberate. Because clean shutdowns are reported explicitly, a
-faster heartbeat buys you almost no accuracy — it only narrows the window on
-crashes. Meanwhile the cost is linear:
+60 seconds is deliberate. Because changes and clean shutdowns are reported
+explicitly, a faster heartbeat buys you almost no accuracy — it only narrows
+the window on crashes. Meanwhile the cost is linear:
 
-| Heartbeat | Writes/month (running 24/7) |
-| --------- | --------------------------- |
-| 30s       | 86,400                      |
-| **60s**   | **43,200**                  |
-| 120s      | 21,600                      |
-| 300s      | 8,640                       |
+| Heartbeat | Writes/month (active 24/7) |
+| --------- | -------------------------- |
+| 30s       | 86,400                     |
+| **60s**   | **43,200**                 |
+| 120s      | 21,600                     |
+| 300s      | 8,640                      |
 
-On a metered store like Upstash's free tier (500k commands/month), that's the
-difference between comfortable and constantly watching the meter. Change it via
-`interval` in `Sources/presence/presence.swift` if you disagree.
+Real numbers are lower, since away time beats a third as often. On a metered
+store like Upstash's free tier (500k commands/month), that's the difference
+between comfortable and constantly watching the meter. Change it with
+`interval` in the config if you disagree (15–600 seconds).
 
 ## Setup
 
-### 1. Build and install the app
+### 1. Install the app
+
+Download `Presence.zip` from the
+[latest release](https://github.com/dk-e/presence/releases/latest), unzip it,
+and move `Presence.app` to `/Applications`. Release builds are universal but
+not notarised, so the first time, right-click → **Open**.
+
+Or build it yourself:
 
 ```bash
 git clone https://github.com/dk-e/presence.git
@@ -70,16 +93,22 @@ cd presence
 ./scripts/bundle.sh
 ```
 
-This builds a release binary and wraps it in `/Applications/Presence.app`. Pass
-a path to install elsewhere: `./scripts/bundle.sh ~/Applications/Presence.app`.
+This builds a universal release binary and wraps it in
+`/Applications/Presence.app`, restarting it if it was running. Options:
 
-The bundle is marked `LSUIElement`, so it lives in the menubar only — no dock
-icon, no app switcher entry. It's ad-hoc signed, which stops macOS re-prompting
-for network access on every rebuild.
+```bash
+./scripts/bundle.sh ~/Applications/Presence.app   # install elsewhere
+BUNDLE_ID=com.you.presence ./scripts/bundle.sh    # your own identity
+```
+
+Set `BUNDLE_ID` if you're not me: it's what macOS keys Keychain and login item
+approvals on. The bundle is ad-hoc signed and marked `LSUIElement`, so it lives
+in the menubar only — no dock icon, no app switcher entry.
 
 ### 2. Configure it
 
-Create `~/.config/presence/config.json`:
+Create `~/.config/presence/config.json` (**Open Config Folder** in the menu
+gets you there):
 
 ```json
 {
@@ -94,43 +123,94 @@ Generate the secret with `openssl rand -hex 32`, and lock the file down:
 chmod 600 ~/.config/presence/config.json
 ```
 
+Or keep the secret out of the file entirely: leave `secret` out and put it in
+the Keychain instead.
+
+```bash
+security add-generic-password -s presence -a secret -w
+```
+
+macOS asks whether Presence may read it — choose **Always Allow**. A self-built
+app changes identity on every rebuild, so expect the prompt again after
+rebuilding.
+
+Edits to the config take effect as soon as you save. Everything optional:
+
+```json
+{
+  "endpoint": "https://example.com/api/presence",
+  "secret": "...",
+  "device": "macbook",
+  "interval": 60,
+  "apps": {
+    "mode": "deny",
+    "list": ["1Password", "com.apple.Notes"],
+    "rename": { "Code": "VS Code" }
+  },
+  "report": {
+    "calls": true,
+    "focus": true,
+    "ignoreMicrophone": ["com.example.dictation"]
+  }
+}
+```
+
+| Key        | Default | What it does                                                    |
+| ---------- | ------- | --------------------------------------------------------------- |
+| `device`   | none    | Names this Mac, if you run Presence on more than one            |
+| `interval` | `60`    | Seconds between beats while active (15–600)                     |
+| `apps`     | show all| Which apps are broadcast, and as what — see [Privacy](#privacy) |
+| `report`   | all off | Extra signals — see [Calls and Focus](#calls-and-focus)         |
+
 Config lives in a file rather than environment variables on purpose: an app
-launched from Finder or launchd doesn't inherit your shell, so `export` wouldn't
-reach it.
+launched from Finder or at login doesn't inherit your shell. For development,
+`PRESENCE_CONFIG=/path/to/test.json swift run` points a build elsewhere.
 
 ### 3. Build the endpoint
 
-`examples/nextjs-route.ts` is a complete, production-ready Next.js route handler
-backed by Upstash Redis — drop it in at `app/api/presence/route.ts`. It needs:
+Two complete examples, both with the same API:
 
-```
-UPSTASH_REDIS_REST_URL=
-UPSTASH_REDIS_REST_TOKEN=
-PRESENCE_SECRET=          # must match your config.json
-```
+- **`examples/nextjs-route.ts`** — a Next.js route handler on Upstash Redis.
+  Drop it in at `app/api/presence/route.ts`. It needs:
 
-`POST` is bearer-authenticated against `PRESENCE_SECRET`; `GET` is public and
-returns:
+  ```
+  UPSTASH_REDIS_REST_URL=
+  UPSTASH_REDIS_REST_TOKEN=
+  PRESENCE_SECRET=          # must match your config
+  ```
+
+- **`examples/cloudflare/`** — a Cloudflare Worker on a Durable Object.
+  `npx wrangler deploy`, then `npx wrangler secret put PRESENCE_SECRET`. Not KV:
+  its free tier allows 1,000 writes a day and a 60s heartbeat needs 1,440.
+
+`POST` is bearer-authenticated; `GET` is public and returns:
 
 ```json
-{ "status": "online", "app": "Ghostty", "lastSeen": null }
-{ "status": "idle",   "app": null,      "lastSeen": null }
-{ "status": "offline","app": null,      "lastSeen": 1788647314719 }
+{ "status": "online",  "app": "Ghostty", "lastSeen": null, "device": null }
+{ "status": "idle",    "app": null,      "lastSeen": null, "call": true, "device": null }
+{ "status": "offline", "app": null,      "lastSeen": 1788647314719, "device": null }
 ```
 
-`lastSeen` is a raw epoch, not a formatted string, so the client can render it
-in the visitor's own clock and it stays correct as their tab ages.
+`call` and `focus` appear only if the Mac reports them. With several Macs, the
+most active one wins and `device` says which. `lastSeen` is a raw epoch, not a
+formatted string, so the client can render it in the visitor's own clock and
+it stays correct as their tab ages.
 
-Two details worth keeping if you write your own backend:
+Details worth keeping if you write your own backend:
 
-- **Store liveness and last-seen in one key.** Deriving "online" from the age of
-  a timestamp, rather than from whether a key exists, means one command per read
-  and per write instead of two. On a per-command biller that halves your spend.
+- **Trust the client's `ttl`, within bounds.** The examples clamp it to
+  30–3600s and fall back to 300 for beats without one.
+- **Store liveness and last-seen together.** Deriving "online" from the age of
+  a timestamp, rather than from whether a key exists, means one command per
+  read and per write instead of two. On a per-command biller that halves your
+  spend. The examples keep one hash field per device, so multiple Macs are
+  still one command each way.
 - **Cache the read.** Read volume scales with your traffic, which you don't
-  control. The example caches for 30 seconds, which caps reads at roughly 86k
-  commands/month regardless of how much traffic arrives. Note this cache is
-  per serverless instance — if you expect real spikes, cache at the CDN edge
-  with `s-maxage` so most reads never reach your function.
+  control. The examples send `s-maxage=30` so a CDN answers most requests, and
+  cache in memory for whatever gets through.
+- **Treat `app` as untrusted text.** It ends up on a public page. The examples
+  strip control and bidi-override characters and cap the length.
+- **Compare the secret in constant time.**
 
 ### 4. Render it
 
@@ -139,57 +219,115 @@ Any client that polls `GET /api/presence` will do. A React example:
 ```tsx
 const { data } = useSWR("/api/presence", fetcher, { refreshInterval: 30_000 });
 
-// data: { status: "online" | "idle" | "offline", app, lastSeen }
+// data: { status: "online" | "idle" | "offline", app, lastSeen, call?, focus?, device }
 ```
 
 There's no point polling faster than your server-side cache.
 
 ### 5. Keep it running
 
-To start it at login, copy the example agent, edit the path inside it if you
-installed elsewhere, and load it:
+Tick **Launch at Login** in the menu. If macOS wants approval it'll say so in
+the menu; approve it under System Settings → General → Login Items.
+
+Quitting from the menu stays quit until your next login — nothing relaunches
+it behind your back.
+
+#### Upgrading from 1.0
+
+1.0 used a LaunchAgent. Remove it before enabling Launch at Login, or you'll
+get two copies:
 
 ```bash
-cp examples/my.dann.presence.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$UID ~/Library/LaunchAgents/my.dann.presence.plist
+launchctl bootout gui/$UID/my.dann.presence
+rm ~/Library/LaunchAgents/my.dann.presence.plist
 ```
 
-It sets `RunAtLoad` but deliberately **not** `KeepAlive`: with `KeepAlive`,
-launchd would relaunch the app the instant you hit Quit or switched
-broadcasting off, so you could never go dark.
-
-Useful commands:
-
-```bash
-launchctl kickstart -k gui/$UID/my.dann.presence   # restart (after a rebuild)
-launchctl bootout gui/$UID/my.dann.presence        # stop and unload
-```
+The examples also moved from a `presence` string key to a `presence:devices`
+hash, so last-seen starts fresh after upgrading the endpoint. The old key
+expires by itself. The endpoints still accept beats from the 1.0 app, so you
+can upgrade the server and the app in either order.
 
 ## Privacy
 
-`app` broadcasts the name of your frontmost application to anyone loading your
-site — including, say, a banking app or a notes app with a revealing name. The
-idle case is already suppressed, but if that bothers you, either drop the field
-from `beat()` or add an allowlist of apps worth reporting.
+`app` broadcasts your frontmost application to anyone loading your site. The
+menu shows exactly what's being shared ("Sharing: Ghostty"), and `apps` in the
+config controls it:
 
-The menubar toggle switches broadcasting off and immediately marks you offline,
-if you want a quick way out.
+```json
+"apps": {
+  "mode": "allow",
+  "list": ["Ghostty", "Xcode", "com.figma.Desktop"],
+  "rename": { "Code": "VS Code" }
+}
+```
+
+- **`deny`** (the default) shows everything except what's listed.
+- **`allow`** shows only what's listed. You still appear online with
+  everything else — just without an app.
+- Entries match the display name or the bundle ID, ignoring case. Bundle IDs
+  are sturdier: they don't change with your language or a rebrand. Find one
+  with `osascript -e 'id of app "Notes"'`.
+- **`rename`** applies after filtering.
+
+To go dark:
+
+- **Broadcasting** off marks you offline immediately and stays off across
+  restarts until you switch it back on.
+- **Pause** marks you offline for 30 minutes, an hour, four hours, or until
+  midnight, then resumes on its own.
+
+## Calls and Focus
+
+Both are off by default, and each is a yes/no — never which app or which mode.
+
+**`report.calls`** sets `call: true` while the camera is on, or while
+something holds the microphone for more than 15 seconds. On macOS 14+ the
+microphone check knows which app is recording, so dictation tools don't count:
+Superwhisper and Apple's own dictation and Siri are ignored out of the box, and
+`report.ignoreMicrophone` takes more bundle IDs. On macOS 13 any microphone use
+counts. No permission is needed — Presence only asks whether a device is busy,
+never listens.
+
+**`report.focus`** sets `focus: true` while a Focus mode is on. macOS has no
+reliable public way to read this, so Presence tries two:
+
+1. The Focus Status API. macOS asks once for permission, but may refuse it to
+   apps without Apple-issued entitlements.
+2. `~/Library/DoNotDisturb/DB/Assertions.json`, which records Focus modes
+   switched on by hand (not scheduled ones). Reading it needs
+   **Full Disk Access** for Presence, under System Settings → Privacy &
+   Security.
+
+If neither works the menu says "Focus unreadable" and `focus` is never sent as
+true.
 
 ## Troubleshooting
 
 The menubar reports the real state, so read it first:
 
-| Menubar says                                  | Meaning                                        |
-| --------------------------------------------- | ---------------------------------------------- |
-| `No config at ~/.config/presence/config.json` | Missing, empty, or malformed config            |
-| `Rejected — check the secret`                 | 401 — `secret` doesn't match `PRESENCE_SECRET` |
-| `Error 404`                                   | The endpoint isn't deployed at that URL        |
-| `Unreachable`                                 | No network, or the host is down                |
-| `Online` / `Idle`                             | Working                                        |
+| Menubar says                                  | Meaning                                              |
+| --------------------------------------------- | ---------------------------------------------------- |
+| `No config at ~/.config/presence/config.json` | No config file                                       |
+| `Config error: missing "endpoint"`            | The file parsed, but something's wrong — it says what|
+| `No secret in config or Keychain`             | Neither `secret` nor a Keychain item was found       |
+| `Rejected — check the secret`                 | 401 — the secret doesn't match `PRESENCE_SECRET`     |
+| `Error 404`                                   | The endpoint isn't deployed at that URL              |
+| `Unreachable — retrying`                      | No network, or the host is down; it's backing off    |
+| `Online` / `Idle`                             | Working — "Last sent" says when it last got through  |
 
 Running `Presence` from a terminal appears to hang. It hasn't — a menubar app
-runs an AppKit event loop that never returns. Use `&` if you want your prompt
-back.
+runs an AppKit event loop that never returns. Ctrl-C quits it cleanly,
+offline beat included.
+
+## Development
+
+```bash
+swift test       # config, app filtering, scheduling, wire format
+swift build
+PRESENCE_CONFIG=/tmp/test.json .build/debug/Presence
+```
+
+Pushing a `v*` tag builds a universal app and attaches it to a GitHub release.
 
 ## Licence
 
