@@ -167,7 +167,10 @@ final class PresenceModel: ObservableObject {
     /// Runs every few seconds and on every event. Reads local state, and beats
     /// only if the scheduler wants one.
     private func check(now: Date = .now) {
-        if let until = pausedUntil, now >= until {
+        // Not `now >= until`: on some macOS 27 builds Foundation's `Date >=`
+        // and `<=` are weak symbols that resolve to null, and calling them
+        // segfaults. `<` and `>` are fine.
+        if let until = pausedUntil, !(now < until) {
             pausedUntil = nil
             scheduler.reset()
         }
