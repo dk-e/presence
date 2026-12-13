@@ -1,4 +1,16 @@
 {
   "endpoint": "https://example.com/api/presence",
-  "secret": "generate-with-openssl-rand-hex-32"
+  "secret": "generate-with-openssl-rand-hex-32",
+  "device": "macbook",
+  "interval": 60,
+  "apps": {
+    "mode": "deny",
+    "list": ["1Password", "com.apple.Notes", "Messages"],
+    "rename": { "Code": "VS Code" }
+  },
+  "report": {
+    "calls": true,
+    "focus": true,
+    "ignoreMicrophone": []
+  }
 }

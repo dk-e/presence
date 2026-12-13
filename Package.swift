@@ -14,8 +14,19 @@ let package = Package(
         )
     ],
     targets: [
+        // Everything that can be decided without touching the system: config
+        // parsing, app filtering, beat scheduling and the wire format. Kept
+        // apart so it can be tested without launching a menubar app.
+        .target(
+            name: "PresenceCore"
+        ),
         .executableTarget(
-            name: "Presence"
-        )
+            name: "Presence",
+            dependencies: ["PresenceCore"]
+        ),
+        .testTarget(
+            name: "PresenceCoreTests",
+            dependencies: ["PresenceCore"]
+        ),
     ]
 )
